@@ -33,23 +33,86 @@ def get_spot():
         raise RuntimeError("行情源没有返回股票列表")
     return df
 
-@st.cache_data(ttl=900, show_spinner=False)
+# 记录短暂失效的数据源，避免用户每点一次按钮就重复撞击同一个故障接口
+_SOURCE_COOLDOWN_UNTIL = {}
+
+def _market_symbol(code: str) -> str:
+    """把六位代码转换为新浪/腾讯常用的带市场前缀代码。"""
+    code = str(code).zfill(6)
+    if code.startswith(("4", "8", "92")):
+        return "bj" + code
+    if code.startswith(("5", "6", "9")):
+        return "sh" + code
+    return "sz" + code
+
+def _normalize_history(df: pd.DataFrame) -> pd.DataFrame:
+    """统一东方财富/新浪/腾讯日线字段，供同一套指标计算使用。"""
+    if df is None or df.empty:
+        raise RuntimeError("数据源返回空行情")
+    aliases = {
+        "date": "日期", "日期": "日期",
+        "close": "收盘", "收盘": "收盘",
+        "high": "最高", "最高": "最高",
+        "volume": "成交量", "vol": "成交量", "成交量": "成交量",
+    }
+    rename = {col: aliases[col] for col in df.columns if col in aliases and aliases[col] not in df.columns}
+    out = df.rename(columns=rename).copy()
+    required = ["日期", "收盘", "最高", "成交量"]
+    missing = [col for col in required if col not in out.columns]
+    if missing:
+        raise RuntimeError("行情字段不完整：" + "、".join(missing))
+    out["日期"] = pd.to_datetime(out["日期"], errors="coerce")
+    out = out.dropna(subset=["日期"]).sort_values("日期").reset_index(drop=True)
+    return out
+
+@st.cache_data(ttl=1800, show_spinner=False)
 def get_history(code: str):
+    """按东方财富 -> 新浪 -> 腾讯顺序取数；主源失败自动切换。"""
     end = datetime.now().strftime("%Y%m%d")
     start = (datetime.now() - timedelta(days=120)).strftime("%Y%m%d")
-    df = ak.stock_zh_a_hist_em(
-        symbol=code,
-        period="daily",
-        start_date=start,
-        end_date=end,
-        adjust="qfq"
-    )
-    if df is None or df.empty:
-        raise RuntimeError("没有取得历史行情")
-    return df
+    market_code = _market_symbol(code)
+    attempts = []
+
+    sources = [
+        ("东方财富", "em"),
+        ("新浪财经", "sina"),
+        ("腾讯证券", "tx"),
+    ]
+    for label, source in sources:
+        cooldown = _SOURCE_COOLDOWN_UNTIL.get(source)
+        if cooldown and datetime.now() < cooldown:
+            attempts.append(f"{label}：处于短暂冷却期")
+            continue
+        try:
+            if source == "em":
+                fn = getattr(ak, "stock_zh_a_hist_em")
+                raw = fn(symbol=code, period="daily", start_date=start,
+                         end_date=end, adjust="qfq")
+            elif source == "sina":
+                fn = getattr(ak, "stock_zh_a_hist_sina")
+                raw = fn(symbol=market_code, period="daily", start_date=start,
+                         end_date=end, adjust="qfq")
+            else:
+                fn = getattr(ak, "stock_zh_a_hist_tx")
+                raw = fn(symbol=market_code, start_date=start,
+                         end_date=end, adjust="qfq")
+
+            normalized = _normalize_history(raw)
+            if len(normalized) < 22:
+                raise RuntimeError("有效历史数据不足22个交易日")
+            _SOURCE_COOLDOWN_UNTIL.pop(source, None)
+            return normalized, label
+        except Exception as exc:
+            attempts.append(f"{label}：{str(exc)[:180]}")
+            # 主源失败后冷却5分钟，避免重复请求造成持续限流
+            if source == "em":
+                _SOURCE_COOLDOWN_UNTIL[source] = datetime.now() + timedelta(minutes=5)
+
+    raise RuntimeError("所有历史行情来源均未成功。\n" + "\n".join(attempts))
 
 def analyze_stock(code: str):
-    df = get_history(code).copy()
+    df, data_source = get_history(code)
+    df = df.copy()
     required = ["日期", "收盘", "最高", "成交量"]
     missing = [c for c in required if c not in df.columns]
     if missing:
@@ -84,7 +147,8 @@ def analyze_stock(code: str):
 
     return {
         "代码": code,
-        "行情日期": str(last["日期"]),
+        "行情日期": str(pd.Timestamp(last["日期"]).date()),
+        "数据来源": data_source,
         "最新收盘价": round(float(last["收盘"]), 2),
         "20日动量(%)": round(float(momentum20 * 100), 2),
         "5日均线": round(float(ma5), 2),
@@ -180,7 +244,7 @@ if page == "单股分析":
                     c2.metric("20日动量", f'{result["20日动量(%)"]}%')
                     c3.metric("成交量比", result["成交量比"])
                     st.dataframe(pd.DataFrame([result]), use_container_width=True)
-                    st.caption("此处使用日线历史数据的最后一根K线，不保证是盘中实时价。")
+                    st.caption(f"历史行情来源：{result['数据来源']}。此处使用最后一根日K线，不保证是盘中实时价。")
                 except Exception as exc:
                     st.error(f"分析失败：{exc}")
 
@@ -188,7 +252,8 @@ elif page == "市场扫描":
     st.header("沪深京 A 股候选扫描")
     st.warning(
         "当前实现先按全市场实时快照的成交额排序，分析前N只候选股；"
-        "这不是逐只扫描全部股票。数据源可能限流，扫描耗时随数量增加。"
+        "这不是逐只扫描全部股票。历史日线已加入东方财富/新浪/腾讯备用来源，"
+        "但候选列表快照仍依赖东方财富接口，可能受限流影响。"
     )
     limit = st.selectbox("候选股票数量", [20, 50, 100], index=1)
     if st.button("立即扫描", type="primary"):
