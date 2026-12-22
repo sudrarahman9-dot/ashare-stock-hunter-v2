@@ -35,4 +35,23 @@ jobs:
           if missing:
               raise SystemExit("Missing AkShare interfaces: " + ", ".join(missing))
           print("AkShare interfaces available:", ", ".join(required))
+      - name: Check AkShare function parameters
+        run: |
+          python - <<'PY'
+          import inspect
+          import akshare as ak
+          expected = {
+              "stock_zh_a_hist_em": {"symbol", "period", "start_date", "end_date", "adjust"},
+              "stock_zh_a_hist_sina": {"symbol", "period", "start_date", "end_date", "adjust"},
+              "stock_zh_a_hist_tx": {"symbol", "start_date", "end_date", "adjust"},
+              "stock_zh_a_spot_em": set(),
+              "stock_zh_a_spot_sina": set(),
+          }
+          for name, required in expected.items():
+              params = set(inspect.signature(getattr(ak, name)).parameters)
+              missing = required - params
+              if missing:
+                  raise SystemExit(f"{name} missing parameters: {sorted(missing)}")
+              print(f"{name}: parameters OK")
+          PY
           PY
