@@ -1,0 +1,66 @@
+name: Market data smoke test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["fix/market-data-fallback"]
+
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install data dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Test live A-share data sources
+        run: |
+          python - <<'PY'
+          from datetime import datetime, timedelta
+          import akshare as ak
+
+          end = datetime.now().strftime("%Y%m%d")
+          start = (datetime.now() - timedelta(days=120)).strftime("%Y%m%d")
+          checks = []
+
+          def check(label, fn):
+              try:
+                  df = fn()
+                  if df is None or df.empty:
+                      raise RuntimeError("empty response")
+                  print(f"PASS {label}: {len(df)} rows; columns={list(df.columns)}")
+                  checks.append((label, True))
+              except Exception as exc:
+                  print(f"FAIL {label}: {type(exc).__name__}: {str(exc)[:300]}")
+                  checks.append((label, False))
+
+          check("601899 history - Eastmoney",
+                lambda: ak.stock_zh_a_hist_em(symbol="601899", period="daily",
+                    start_date=start, end_date=end, adjust="qfq"))
+          check("601899 history - Sina",
+                lambda: ak.stock_zh_a_hist_sina(symbol="sh601899", period="daily",
+                    start_date=start, end_date=end, adjust="qfq"))
+          check("601899 history - Tencent",
+                lambda: ak.stock_zh_a_hist_tx(symbol="sh601899",
+                    start_date=start, end_date=end, adjust="qfq"))
+          check("A-share spot - Eastmoney", lambda: ak.stock_zh_a_spot_em())
+          check("A-share spot - Sina", lambda: ak.stock_zh_a_spot_sina())
+
+          # AKShare 当前提供腾讯 A 股实时快照接口；验证返回字段后再决定是否接入应用。
+          check("A-share spot - Tencent", lambda: ak.stock_zh_a_spot_tx())
+
+          # 当前 AKShare 版本未导出 A 股同花顺 hist/spot 接口；不把其他来源误标为同花顺。
+          ths_exports = [name for name in dir(ak)
+                         if name.startswith("stock_zh_a_") and name.endswith("_ths")]
+          print(f"同花顺 A 股接口导出检查：{ths_exports or '未发现'}")
+
+          passed = sum(ok for _, ok in checks)
+          print(f"\nSummary: {passed}/{len(checks)} checks passed")
+          if passed == 0:
+              raise SystemExit("All live data checks failed")
+          PY
