@@ -35,6 +35,7 @@ jobs:
           if missing:
               raise SystemExit("Missing AkShare interfaces: " + ", ".join(missing))
           print("AkShare interfaces available:", ", ".join(required))
+          PY
       - name: Check AkShare function parameters
         run: |
           python - <<'PY'
@@ -53,5 +54,4 @@ jobs:
               if missing:
                   raise SystemExit(f"{name} missing parameters: {sorted(missing)}")
               print(f"{name}: parameters OK")
-          PY
           PY
