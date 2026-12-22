@@ -59,6 +59,29 @@ def get_spot():
     except Exception as exc:
         attempts.append(f"新浪财经：{str(exc)[:180]}")
 
+    # 腾讯证券实时快照：字段与新浪/东方财富不同，转换为应用内部统一字段。
+    # 腾讯接口实测覆盖沪深京；code/name/turnover 分别对应代码/名称/成交额。
+    try:
+        df = ak.stock_zh_a_spot_tx()
+        if df is None or df.empty:
+            raise RuntimeError("返回空行情")
+        required = {"code", "name", "turnover"}
+        if not required.issubset(df.columns):
+            raise RuntimeError("腾讯返回字段不完整")
+        out = df.copy()
+        out["代码"] = (
+            out["code"].astype(str).str.replace(r"^(sh|sz|bj)", "", regex=True).str.zfill(6)
+        )
+        out["名称"] = out["name"].astype(str)
+        out["成交额"] = pd.to_numeric(out["turnover"], errors="coerce")
+        out = out.dropna(subset=["成交额"])
+        if out.empty:
+            raise RuntimeError("腾讯行情成交额字段无法转换")
+        out["数据源"] = "腾讯证券"
+        return out
+    except Exception as exc:
+        attempts.append(f"腾讯证券：{str(exc)[:180]}")
+
     raise RuntimeError("实时行情候选列表获取失败。\n" + "\n".join(attempts))
 
 def _market_symbol(code: str) -> str:
