@@ -211,7 +211,8 @@ def scan_market(limit: int):
         try:
             result = analyze_stock(code)
             result["名称"] = name
-            result["成交额"] = round(float(item["成交额"]), 0)\n            result["候选行情源"] = item["数据源"]
+            result["成交额"] = round(float(item["成交额"]), 0)
+            result["候选行情源"] = item["数据源"]
             rows.append(result)
         except Exception as exc:
             errors.append(f"{code} {name}: {exc}")
