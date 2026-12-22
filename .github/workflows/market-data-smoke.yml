@@ -51,36 +51,13 @@ jobs:
           check("A-share spot - Eastmoney", lambda: ak.stock_zh_a_spot_em())
           check("A-share spot - Sina", lambda: ak.stock_zh_a_spot_sina())
 
-          # 同花顺接口名称随 AKShare 版本可能变化；先检查当前安装包是否导出。
-          ths_history = next((name for name in (
-              "stock_zh_a_hist_ths", "stock_zh_a_hist_ths"
-          ) if hasattr(ak, name)), None)
-          if ths_history:
-              def call_ths_history():
-                  fn = getattr(ak, ths_history)
-                  # THS historical interfaces commonly accept symbol and date range;
-                  # use signature-aware arguments to avoid assuming unsupported kwargs.
-                  import inspect
-                  params = inspect.signature(fn).parameters
-                  kwargs = {}
-                  if "symbol" in params: kwargs["symbol"] = "601899"
-                  if "start_date" in params: kwargs["start_date"] = start
-                  if "end_date" in params: kwargs["end_date"] = end
-                  if "adjust" in params: kwargs["adjust"] = "qfq"
-                  if "period" in params: kwargs["period"] = "daily"
-                  return fn(**kwargs)
-              check(f"601899 history - Tonghuashun ({ths_history})", call_ths_history)
-          else:
-              print("SKIP Tonghuashun history: no THS A-share history interface exported by this AKShare version")
+          # AKShare 当前提供腾讯 A 股实时快照接口；验证返回字段后再决定是否接入应用。
+          check("A-share spot - Tencent", lambda: ak.stock_zh_a_spot_tx())
 
-          ths_spot = next((name for name in (
-              "stock_zh_a_spot_ths", "stock_zh_a_spot"
-          ) if hasattr(ak, name)), None)
-          if ths_spot:
-              check(f"A-share spot - Tonghuashun ({ths_spot})",
-                    lambda: getattr(ak, ths_spot)())
-          else:
-              print("SKIP Tonghuashun spot: no THS A-share spot interface exported by this AKShare version")
+          # 当前 AKShare 版本未导出 A 股同花顺 hist/spot 接口；不把其他来源误标为同花顺。
+          ths_exports = [name for name in dir(ak)
+                         if name.startswith("stock_zh_a_") and name.endswith("_ths")]
+          print(f"同花顺 A 股接口导出检查：{ths_exports or '未发现'}")
 
           passed = sum(ok for _, ok in checks)
           print(f"\nSummary: {passed}/{len(checks)} checks passed")
