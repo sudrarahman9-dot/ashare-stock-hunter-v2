@@ -25,16 +25,41 @@ def init_db():
             )
         """)
 
-@st.cache_data(ttl=300, show_spinner=False)
-def get_spot():
-    """东方财富 A 股实时行情快照；数据源可能限流或短暂不可用。"""
-    df = ak.stock_zh_a_spot_em()
-    if df is None or df.empty:
-        raise RuntimeError("行情源没有返回股票列表")
-    return df
-
 # 记录短暂失效的数据源，避免用户每点一次按钮就重复撞击同一个故障接口
 _SOURCE_COOLDOWN_UNTIL = {}
+
+@st.cache_data(ttl=300, show_spinner=False)
+def get_spot():
+    """实时行情候选列表：优先东方财富，失败后切换新浪；保留数据源标记。"""
+    attempts = []
+    # 东方财富覆盖沪深京，但 push2 在短时间高频访问时可能临时封禁来源 IP。
+    try:
+        df = ak.stock_zh_a_spot_em()
+        if df is not None and not df.empty and {"代码", "名称", "成交额"}.issubset(df.columns):
+            out = df.copy()
+            out["数据源"] = "东方财富"
+            return out
+        attempts.append("东方财富：返回空表或缺少必要字段")
+    except Exception as exc:
+        attempts.append(f"东方财富：{str(exc)[:180]}")
+
+    # 新浪接口返回所有 A 股快照，列名为中文；代码字段可能带 sh/sz/bj 前缀。
+    # 新浪也有访问频率限制，因此只在主源失败时调用，并使用 5 分钟缓存。
+    try:
+        df = ak.stock_zh_a_spot_sina()
+        if df is None or df.empty:
+            raise RuntimeError("返回空行情")
+        required = {"代码", "名称", "成交额"}
+        if not required.issubset(df.columns):
+            raise RuntimeError("返回字段不完整")
+        out = df.copy()
+        out["代码"] = out["代码"].astype(str).str.replace(r"^(sh|sz|bj)", "", regex=True).str.zfill(6)
+        out["数据源"] = "新浪财经"
+        return out
+    except Exception as exc:
+        attempts.append(f"新浪财经：{str(exc)[:180]}")
+
+    raise RuntimeError("实时行情候选列表获取失败。\n" + "\n".join(attempts))
 
 def _market_symbol(code: str) -> str:
     """把六位代码转换为新浪/腾讯常用的带市场前缀代码。"""
@@ -172,7 +197,7 @@ def market_candidates(limit: int):
     spot["成交额"] = pd.to_numeric(spot["成交额"], errors="coerce")
     spot = spot.dropna(subset=["成交额"])
     spot = spot.sort_values("成交额", ascending=False).head(limit)
-    return spot[["代码", "名称", "成交额"]].to_dict("records")
+    return spot[["代码", "名称", "成交额", "数据源"]].to_dict("records")
 
 def scan_market(limit: int):
     candidates = market_candidates(limit)
@@ -186,7 +211,7 @@ def scan_market(limit: int):
         try:
             result = analyze_stock(code)
             result["名称"] = name
-            result["成交额"] = round(float(item["成交额"]), 0)
+            result["成交额"] = round(float(item["成交额"]), 0)\n            result["候选行情源"] = item["数据源"]
             rows.append(result)
         except Exception as exc:
             errors.append(f"{code} {name}: {exc}")
